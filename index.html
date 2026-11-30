@@ -180,7 +180,7 @@
   function pintar() {
     const pend = entradas.filter(e => !e.ok).length;
     const est = $("estado");
-    est.textContent = pend ? `${pend} pendente${pend > 1 ? "s" : ""}` : "Todo enviado";
+    est.textContent = pend ? `${pend} pendiente${pend > 1 ? "s" : ""}` : "Todo enviado";
     est.classList.toggle("pendente", pend > 0);
     const ul = $("historial");
     ul.replaceChildren(...entradas.slice(-30).reverse().map(e => {
