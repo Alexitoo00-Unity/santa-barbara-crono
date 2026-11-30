@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="gl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Crono SB">
+<title>Crono Santa Bárbara</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --text: #f1f5f9; --muted: #94a3b8;
+    --accent: #f59e0b; --accent-press: #d97706; --ok: #22c55e; --warn: #f97316; --err: #ef4444;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); gap: 12px;
+    max-width: 520px; margin: 0 auto; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  h1 { font-size: 1rem; margin: 0; font-weight: 600; color: var(--muted); }
+  #estado { font-size: .85rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; white-space: nowrap;
+    background: #14532d; color: #bbf7d0; }
+  #estado.pendente { background: #7c2d12; color: #fed7aa; }
+  #aviso { display: none; background: #7f1d1d; color: #fecaca; padding: 10px 12px; border-radius: 10px; font-size: .9rem; }
+  .ultimo { background: var(--panel); border-radius: 14px; padding: 10px 14px; display: flex;
+    justify-content: space-between; align-items: baseline; }
+  .ultimo span { color: var(--muted); font-size: .85rem; }
+  #ultimoDorsal { font-size: 2.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #ultimoTempo { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #dorsal { width: 100%; font-size: 3rem; text-align: center; padding: 14px; border-radius: 14px;
+    border: 2px solid #334155; background: #020617; color: var(--text); font-variant-numeric: tabular-nums; }
+  #dorsal:focus { outline: none; border-color: var(--accent); }
+  #enviar { width: 100%; font-size: 2rem; font-weight: 800; letter-spacing: .05em; padding: 26px 0;
+    border: 0; border-radius: 16px; background: var(--accent); color: #111827; touch-action: manipulation; user-select: none; }
+  #enviar:active { background: var(--accent-press); transform: scale(.99); }
+  h2 { font-size: .85rem; color: var(--muted); margin: 4px 0 0; font-weight: 600; }
+  #historial { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
+    overflow-y: auto; min-height: 0; flex: 1; }
+  #historial li { display: grid; grid-template-columns: 1fr auto 1.6em; gap: 10px; align-items: center;
+    background: var(--panel); border-radius: 10px; padding: 8px 12px; font-variant-numeric: tabular-nums; }
+  #historial .d { font-weight: 700; font-size: 1.15rem; }
+  #historial .t { color: var(--muted); font-size: .9rem; }
+  #historial .s { text-align: center; }
+  .s.ok { color: var(--ok); } .s.pend { color: var(--warn); }
+  footer { color: var(--muted); font-size: .75rem; text-align: center; }
+</style>
+</head>
+<body>
+  <header>
+    <h1 id="nome">Crono</h1>
+    <div id="estado">Todo enviado</div>
+  </header>
+
+  <div id="aviso"></div>
+
+  <div class="ultimo">
+    <div><span>Último dorsal</span><div id="ultimoDorsal">—</div></div>
+    <div id="ultimoTempo"></div>
+  </div>
+
+  <input id="dorsal" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off"
+         enterkeyhint="send" placeholder="Dorsal" aria-label="Número de dorsal">
+  <button id="enviar" type="button">ENVIAR</button>
+
+  <h2>Últimos envíos deste móbil</h2>
+  <ul id="historial"></ul>
+
+  <footer>✓ enviado · ⏳ pendente (reinténtase só) · As correccións fanse na folla de Drive</footer>
+
+<script src="config.js"></script>
+<script>
+(() => {
+  "use strict";
+  const CFG = window.CRONO_CONFIG || {};
+  const CLAVE_COLA = "sbcrono.entradas.v1";
+  const MAX_GARDADAS = 300;          // enviadas que se gardan no móbil (as pendentes gárdanse sempre)
+  const TIMEOUT_MS = 15000;
+
+  const $ = (id) => document.getElementById(id);
+  const inp = $("dorsal"), btn = $("enviar");
+  let configOK = false;
+
+  // ---------- almacenamento local (sobrevive a pechar a páxina) ----------
+  let entradas = [];
+  function cargar() {
+    try { entradas = JSON.parse(localStorage.getItem(CLAVE_COLA)) || []; } catch { entradas = []; }
+  }
+  function gardar() {
+    const env = entradas.filter(e => e.ok);
+    if (env.length > MAX_GARDADAS) {
+      const quitar = new Set(env.slice(0, env.length - MAX_GARDADAS));
+      entradas = entradas.filter(e => !quitar.has(e));
+    }
+    try { localStorage.setItem(CLAVE_COLA, JSON.stringify(entradas)); } catch { /* sen almacenamento: segue en memoria */ }
+  }
+
+  // ---------- formato do tempo: igual que a app de Unity (dd/MM/yyyy HH:mm:ss) ----------
+  const p2 = (n) => String(n).padStart(2, "0");
+  function formatar(d) {
+    return `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+  }
+
+  // ---------- ENVIAR: o tempo tómase no instante de premer ----------
+  let premidoEn = null;
+  btn.addEventListener("pointerdown", (ev) => {
+    premidoEn = new Date();
+    ev.preventDefault();             // non quitar o foco do campo: o teclado segue aberto
+  });
+  btn.addEventListener("click", () => {
+    const t = (premidoEn && Date.now() - premidoEn.getTime() < 2000) ? premidoEn : new Date();
+    premidoEn = null;
+    rexistrar(t);
+  });
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); rexistrar(new Date()); }
+  });
+  inp.addEventListener("input", () => { inp.value = inp.value.replace(/\D/g, ""); });
+
+  function rexistrar(momento) {
+    const dorsal = inp.value.replace(/\D/g, "");
+    if (dorsal.length <= 0) return;
+    const e = { id: momento.getTime() + "-" + Math.random().toString(36).slice(2, 7),
+                dorsal, tempo: formatar(momento), ok: false };
+    entradas.push(e);
+    gardar();
+    inp.value = "";
+    inp.focus();
+    $("ultimoDorsal").textContent = dorsal;
+    $("ultimoTempo").textContent = e.tempo.slice(11);
+    if (navigator.vibrate) navigator.vibrate(40);
+    pintar();
+    bombear();
+  }
+
+  // ---------- cola de envío con reintentos ----------
+  let enviando = false, espera = 0, temporizador = null;
+  function urlPara(e) {
+    const u = new URL(CFG.URL_SCRIPT);
+    u.searchParams.set("Dorsal", e.dorsal);
+    u.searchParams.set("Tempo", e.tempo);
+    if (CFG.CHAVE) u.searchParams.set("key", CFG.CHAVE);
+    return u.toString();
+  }
+  async function enviarUnha(e) {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+    try {
+      // no-cors: a resposta do script non se le; se a petición chega a Google, conta como enviada
+      // (igual que a app de Unity, que tampouco comprobaba o que respondía o script).
+      await fetch(urlPara(e), { method: "GET", mode: "no-cors", cache: "no-store", signal: ctrl.signal });
+      return true;
+    } catch { return false; }
+    finally { clearTimeout(to); }
+  }
+  async function bombear() {
+    if (enviando || !configOK) return;
+    clearTimeout(temporizador);
+    enviando = true;
+    try {
+      let e;
+      while ((e = entradas.find(x => !x.ok))) {
+        if (await enviarUnha(e)) {
+          e.ok = true; espera = 0; gardar(); pintar();
+        } else {
+          espera = Math.min(espera ? espera * 2 : 2000, 15000);
+          temporizador = setTimeout(bombear, espera);
+          break;
+        }
+      }
+    } finally { enviando = false; pintar(); }
+  }
+  window.addEventListener("online", () => { espera = 0; bombear(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) bombear(); });
+
+  // ---------- pantalla ----------
+  function pintar() {
+    const pend = entradas.filter(e => !e.ok).length;
+    const est = $("estado");
+    est.textContent = pend ? `${pend} pendente${pend > 1 ? "s" : ""}` : "Todo enviado";
+    est.classList.toggle("pendente", pend > 0);
+    const ul = $("historial");
+    ul.replaceChildren(...entradas.slice(-30).reverse().map(e => {
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="d"></span><span class="t"></span><span class="s ${e.ok ? "ok" : "pend"}">${e.ok ? "✓" : "⏳"}</span>`;
+      li.children[0].textContent = e.dorsal;
+      li.children[1].textContent = e.tempo.slice(11);
+      return li;
+    }));
+  }
+
+  // ---------- comprobación da configuración ----------
+  $("nome").textContent = CFG.NOME_CARREIRA || "Crono";
+  try {
+    const u = new URL(CFG.URL_SCRIPT);
+    configOK = u.hostname === "script.google.com" || u.hostname === "localhost"; // localhost só para probas
+  } catch { configOK = false; }
+  if (!configOK) {
+    const a = $("aviso");
+    a.textContent = "Falta a URL do script en config.js (ou non é de script.google.com). Os tempos gárdanse neste móbil e envíanse cando estea configurada.";
+    a.style.display = "block";
+  }
+
+  // manter a pantalla acendida mentres a app está aberta (se o móbil o permite)
+  async function wake() { try { await navigator.wakeLock?.request("screen"); } catch {} }
+  wake();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
+
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+  cargar();
+  const ult = entradas[entradas.length - 1];
+  if (ult) { $("ultimoDorsal").textContent = ult.dorsal; $("ultimoTempo").textContent = ult.tempo.slice(11); }
+  pintar();
+  bombear();
+  inp.focus();
+})();
+</script>
+</body>
+</html>
